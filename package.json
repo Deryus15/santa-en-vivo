@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Santa recorre el mundo y llega a cada país cuando dan las 12 del 25 de diciembre",
   "main": "main.js",
+  "license": "MIT",
   "scripts": {
     "start": "electron .",
     "build": "electron-packager . \"Santa en Vivo\" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=referencia.webp"
