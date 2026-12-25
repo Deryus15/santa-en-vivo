@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Santa en vivo</title>
+<link rel="stylesheet" href="lib/maplibre.css">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  #stage{position:absolute;width:1080px;height:1920px;left:50%;top:50%;background:#030713}
+  #map,#hud{position:absolute;left:0;top:0;width:1080px;height:1920px}
+  #hud{cursor:pointer;z-index:2}
+</style>
+</head>
+<body>
+<div id="stage"><div id="map"></div><canvas id="hud" width="1080" height="1920"></canvas></div>
+<script src="lib/maplibre.js"></script>
+<script src="lib/d3.js"></script>
+<script src="lib/topojson.js"></script>
+<script src="lib/world.js"></script>
+<script src="lib/ruta.js"></script>
+<script src="lib/santa.js"></script>
+<script src="lib/galope.js"></script>
+<script>
+// Pruebas: index.html?t=2026-12-24T23:59:30-05:00   y/o   &speed=600
+const q = new URLSearchParams(location.search);
+const speed = +q.get('speed') || 1;
+const opened = Date.now();
+const fake = q.get('t') ? Date.parse(q.get('t').replace(' ', '+')) : opened;
+const now = () => fake + (Date.now() - opened) * speed;
+
+const fit = () => stage.style.transform = `translate(-50%,-50%) scale(${Math.min(innerWidth/1080, innerHeight/1920)})`;
+const stage = document.getElementById('stage'); addEventListener('resize', fit); fit();
+
+const HOP = 45e3, H = 36e5, XMAS = Date.UTC(2026,11,25), panama = XMAS + 5*H;
+const stops = [];
+ZONES.forEach(([off, ...cities], i) => {
+  const t = XMAS - off*H;
+  // a las 12:00 pasa sobre el primer país y recorre los demás de la zona, uno cada HOP
+  cities.forEach(([city,country,lat,lon], j) =>
+    stops.push({city,country,p:[lon,lat],off,t:t+j*HOP,midnight:j===0}));
+});
+const POLE = {city:'Polo Norte',country:'Taller de Santa',p:[0,80]};
+const end = stops[stops.length-1].t + H;
+const route = [{...POLE,t:stops[0].t-H}, ...stops, {...POLE,t:end}];
+
+// Santa vuela sin parar y pasa por cada ciudad exactamente a su hora
+function state(t){
+  if (t < route[0].t) return {i:0, p:POLE.p};
+  if (t >= end) return {i:route.length-2, p:POLE.p};
+  let i = 0; while (route[i+1].t <= t) i++;
+  const a = route[i], b = route[i+1];
+  return {i, p:d3.geoInterpolate(a.p, b.p)((t-a.t)/(b.t-a.t))};
+}
+const rad = Math.PI/180;
+function bearingTo(a,b){
+  const y = Math.sin((b[0]-a[0])*rad)*Math.cos(b[1]*rad);
+  const x = Math.cos(a[1]*rad)*Math.sin(b[1]*rad) - Math.sin(a[1]*rad)*Math.cos(b[1]*rad)*Math.cos((b[0]-a[0])*rad);
+  return Math.atan2(y,x)/rad;
+}
+const turn = (from,to) => ((to-from+540)%360)-180;
+
+const countries = topojson.feature(WORLD, WORLD.objects.countries);
+const EMPTY = {type:'FeatureCollection',features:[]};
+const raster = (url,maxzoom) => ({type:'raster',tiles:[url],tileSize:256,maxzoom});
+const map = new maplibregl.Map({
+  container:'map', interactive:false, attributionControl:false, pixelRatio:1, maxPitch:85,
+  center:state(now()).p, zoom:5.7, pitch:52, fadeDuration:0,
+  style:{version:8, projection:{type:'globe'},
+    sources:{
+      sat:raster('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',17),
+      lights:raster('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png',8),
+      borders:{type:'geojson',data:topojson.mesh(WORLD, WORLD.objects.countries, (a,b)=>a!==b)},
+      dem:{type:'raster-dem',tiles:['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],encoding:'terrarium',tileSize:256,maxzoom:12},
+      target:{type:'geojson',data:EMPTY}
+    },
+    layers:[
+      {id:'sea',type:'background',paint:{'background-color':'#06142b'}},
+      {id:'sat',type:'raster',source:'sat',paint:{'raster-brightness-max':.55,'raster-saturation':-.35,'raster-contrast':.2,'raster-hue-rotate':8}},
+      {id:'relieve',type:'hillshade',source:'dem',paint:{'hillshade-exaggeration':.55,'hillshade-shadow-color':'#01040c','hillshade-highlight-color':'#3d5578','hillshade-accent-color':'#020812'}},
+      {id:'lights',type:'raster',source:'lights',paint:{'raster-opacity':.42,'raster-contrast':.1}},
+      {id:'borders',type:'line',source:'borders',paint:{'line-color':'#9db8dc','line-opacity':.35,'line-width':1.5}},
+      {id:'tfill',type:'fill',source:'target',paint:{'fill-color':'#ffd666','fill-opacity':.14}},
+      {id:'tline',type:'line',source:'target',paint:{'line-color':'#ffd666','line-width':5}}
+    ],
+    sky:{'sky-color':'#030713','horizon-color':'#2b5c9e','fog-color':'#0a1c3a','sky-horizon-blend':.6,'horizon-fog-blend':.6,'fog-ground-blend':.92,'atmosphere-blend':.12}
+  }
+});
+
+// Saludo al dar las 12 en cada zona, y al llegar Santa a cada país
+const lista = a => a.length<2 ? a[0] : a.slice(0,-1).join(', ')+' y '+a.at(-1);
+const saludos = stops.map(st => ({t:st.t, paises: st.midnight
+  ? [...new Set(stops.filter(o=>o.off===st.off).map(o=>o.country))] : [st.country]}));
+let dicho = 0;
+function saludar(t){
+  const e = saludos.filter(e=>e.t<=t).pop();
+  if (!e || t-e.t > 30e3*speed) return null;
+  const nombres = lista(e.paises);
+  if (dicho!==e.t) {
+    dicho = e.t;
+    const u = new SpeechSynthesisUtterance('¡Feliz Navidad, '+nombres.replace('Rep.','República')+'!');
+    u.lang='es-MX'; u.rate=.95;
+    u.voice = speechSynthesis.getVoices().find(v=>v.lang.startsWith('es')) || null;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  }
+  return {lista:nombres+'!'};
+}
+function parrafo(s,x,y,size){
+  g.font=`800 ${size}px "Segoe UI",sans-serif`;
+  const lines=[''];
+  for (const w of s.split(' ')) {
+    const l=(lines.at(-1)+' '+w).trim();
+    if (g.measureText(l).width>900 && lines.at(-1)) lines.push(w); else lines[lines.length-1]=l;
+  }
+  if (lines.length>2 && size>36) return parrafo(s,x,y,size-6);
+  lines.forEach((l,i)=>text(l,x,y+i*size*1.15+(lines.length<2?30:0),size,'#fff',800));
+}
+function fuegos(g,sec){
+  for (let k=0;k<4;k++){
+    const f=(sec*.6+k*.25)%1, cx=170+k*250, cy=560+(k%2)*130;
+    g.fillStyle=`hsla(${k*85+20},95%,68%,${1-f})`;
+    for (let i=0;i<28;i++){const a=i/28*2*Math.PI, r=170*Math.sqrt(f);
+      g.beginPath();g.arc(cx+Math.cos(a)*r, cy+Math.sin(a)*r+90*f*f, 5*(1-f)+1,0,7);g.fill();}
+  }
+}
+
+const cv = document.getElementById('hud'), g = cv.getContext('2d');
+const santa = galope(SANTA);
+const rnd = d3.randomLcg(7);
+const stars = Array.from({length:160},()=>({x:rnd()*1080,y:rnd()*520,r:.6+rnd()*2,f:rnd()*7}));
+const flakes = Array.from({length:170},()=>({a:rnd()*2*Math.PI,z:rnd(),v:.12+rnd()*.2}));
+const clouds = Array.from({length:9},()=>({x:rnd()*2-1,z:rnd(),s:.6+rnd()}));
+
+function text(s,x,y,size,color='#fff',weight=600){
+  const font = () => g.font=`${weight} ${size}px "Segoe UI",system-ui,sans-serif`;
+  font(); while (g.measureText(s).width > 940 && size > 20) { size -= 2; font(); }
+  g.textAlign='center'; g.fillStyle=color; g.fillText(s,x,y);
+}
+function panel(x,y,w,h){g.fillStyle='rgba(3,8,20,.66)';g.beginPath();g.roundRect(x,y,w,h,36);g.fill();
+  g.strokeStyle='rgba(255,214,102,.35)';g.lineWidth=2;g.stroke()}
+const pad=n=>String(n).padStart(2,'0');
+const dur=ms=>{const s=Math.max(0,Math.ceil(ms/1000));return pad(s/3600|0)+':'+pad((s/60|0)%60)+':'+pad(s%60)};
+
+// Cifra de fantasía: crece con el recorrido hasta 2,200 millones
+const regalos = t => Math.round(2.2e9*Math.min(1,Math.max(0,(t-route[1].t)/(end-route[1].t)))).toLocaleString('en-US');
+
+// Firma con el icono de Instagram, a la derecha bajo el panel de arriba
+function firma(){
+  const s='Hecho por: @whynot.dereck';
+  g.font='600 30px "Segoe UI",sans-serif'; g.textAlign='right';
+  const x=1025, y=522, w=g.measureText(s).width, ix=x-w-52, iy=y-31;
+  g.shadowColor='#000'; g.shadowBlur=8; g.fillStyle='#fff'; g.fillText(s,x,y); g.shadowBlur=0;
+  const gr=g.createLinearGradient(ix,iy+40,ix+40,iy);
+  gr.addColorStop(0,'#feda75'); gr.addColorStop(.35,'#fa7e1e'); gr.addColorStop(.6,'#d62976'); gr.addColorStop(1,'#4f5bd5');
+  g.fillStyle=gr; g.beginPath(); g.roundRect(ix,iy,40,40,11); g.fill();
+  g.strokeStyle='#fff'; g.lineWidth=3.2;
+  g.beginPath(); g.roundRect(ix+7,iy+7,26,26,8); g.stroke();
+  g.beginPath(); g.arc(ix+20,iy+20,6.5,0,7); g.stroke();
+  g.fillStyle='#fff'; g.beginPath(); g.arc(ix+27.5,iy+12.5,2.2,0,7); g.fill();
+}
+
+let brg = null, targetIdx = -1, last = performance.now();
+function frame(ts){
+  const dt = Math.min(.1,(ts-last)/1000); last = ts;
+  const t = now(), sec = (Date.now()-opened)/1000, s = state(t);
+  const next = route[s.i+1], here = route[s.i];
+
+  const want = t>=end || t<route[0].t ? 180 : bearingTo(s.p, next.p);
+  const d = brg===null ? 0 : turn(brg,want);
+  brg = brg===null ? want : brg + d*Math.min(1,dt*1.5);
+  map.jumpTo({center:s.p, bearing:brg, pitch:52, zoom:5.7, padding:{top:520,bottom:0,left:0,right:0}});
+
+  if (s.i!==targetIdx && map.getSource('target')) {
+    targetIdx = s.i;
+    const f = countries.features.find(f=>d3.geoContains(f,next.p));
+    map.getSource('target').setData(f||EMPTY);
+  }
+
+  g.clearRect(0,0,1080,1920);
+  stars.forEach(o=>{g.fillStyle=`rgba(255,255,255,${.35+.35*Math.sin(sec*1.5+o.f)})`;g.beginPath();g.arc(o.x,o.y,o.r,0,7);g.fill()});
+
+  // nubes que vienen desde el horizonte
+  clouds.forEach(c=>{
+    const z=(c.z+sec*.035)%1, k=z*z;
+    const x=540+c.x*(250+1100*k), y=620+1500*k, r=(30+460*k)*c.s;
+    const gr=g.createRadialGradient(x,y,0,x,y,r);
+    const al=.16*Math.sin(Math.PI*z);
+    gr.addColorStop(0,`rgba(190,210,240,${al})`); gr.addColorStop(1,'rgba(190,210,240,0)');
+    g.save(); g.translate(x,y); g.scale(1,.42); g.translate(-x,-y);
+    g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill(); g.restore();
+  });
+
+  // ciudades por delante
+  const placed=[];
+  for (const st of stops.slice(s.i, s.i+6)) {
+    if (d3.geoDistance(s.p,st.p) > .2 || Math.abs(turn(brg,bearingTo(s.p,st.p))) > 60) continue;
+    const {x,y}=map.project(st.p);
+    if (x<80||x>1000||y<560||y>1500||placed.some(v=>Math.abs(v-y)<50)) continue;
+    placed.push(y);
+    g.fillStyle='#ffd666';g.beginPath();g.arc(x,y,9,0,7);g.fill();
+    // si la ciudad queda detrás del trineo, el nombre sale a un lado
+    const lx = x>300 && x<780 ? (x<540?170:910) : x;
+    if (lx!==x) { g.strokeStyle='rgba(255,214,102,.7)';g.lineWidth=3;g.beginPath();g.moveTo(x,y);g.lineTo(lx,y);g.stroke(); }
+    g.shadowColor='#000';g.shadowBlur=10;g.font='700 34px "Segoe UI",sans-serif';g.textAlign='center';g.fillStyle='#fff';
+    g.fillText(st.city,lx,y-22,300);g.shadowBlur=0;
+  }
+
+  // nieve en perspectiva: sensación de avance
+  g.lineCap='round';
+  flakes.forEach(f=>{
+    const z=(f.z+sec*f.v)%1, r=60+1500*z*z, r2=r+1+10*z*z;
+    const c=Math.cos(f.a), n=Math.sin(f.a);
+    g.strokeStyle=`rgba(235,242,255,${.5*z})`; g.lineWidth=1+4*z;
+    g.beginPath(); g.moveTo(540+c*r,760+n*r); g.lineTo(540+c*r2,760+n*r2); g.stroke();
+  });
+
+  santa.draw(g, sec, 540+Math.sin(sec*.45)*30, 920+Math.sin(sec*1.3)*14,
+    Math.max(-.12,Math.min(.12,d*.006)) + Math.sin(sec*.8)*.015);
+
+  // Arriba: el próximo país donde dan las 12
+  panel(50,110,980,360);
+  text('🔴 SANTA EN VIVO',540,175,40,'#ffd666',800);
+  const mid = stops.find(st=>st.midnight && st.t>t);
+  const just = stops.filter(st=>st.midnight && st.t<=t).pop();
+  const saludo = saludar(t);
+  if (saludo) {
+    fuegos(g, sec);
+    text('🎄 ¡Feliz Navidad! 🎄',540,255,58,'#ffd666',800);
+    parrafo(saludo.lista,540,345,62);
+  } else if (mid) {
+    text('Las 12:00 a.m. del 25 llegan a',540,240,36,'#cfe0ff',400);
+    // todos los países que comparten esa medianoche, no solo el primero
+    parrafo(lista([...new Set(stops.filter(o=>o.off===mid.off).map(o=>o.country))]),540,298,52);
+    text(dur(mid.t-t),540,448,92,'#ffd666',800);
+  } else {
+    text('¡Ya es Navidad',540,300,72,'#fff',800); text('en todo el mundo!',540,390,72,'#fff',800);
+  }
+
+  // Abajo: destino del vuelo
+  panel(50,1530,980,290);
+  if (t>=end) { text('¡Misión cumplida!',540,1625,62,'#ffd666',800); text('Santa volvió al Polo Norte',540,1700,38); text(`🎁 ${regalos(t)} regalos repartidos`,540,1782,42,'#fff',800); }
+  else {
+    text('Santa vuela hacia',540,1582,32,'#cfe0ff',400);
+    text(`${next.city}, ${next.country}`,540,1648,52,'#fff',800);
+    const km = Math.round(d3.geoDistance(s.p,next.p)*6371);
+    text(`Llega en ${dur(next.t-t)}  ·  ${km.toLocaleString('en-US')} km`,540,1710,36,'#ffd666');
+    text(`🎁 ${regalos(t)} regalos repartidos`,540,1782,42,'#fff',800);
+  }
+  if (t<panama && mid.country!=='Panamá') { g.shadowColor='#000';g.shadowBlur=8; text(`Panamá 🎅 ${dur(panama-t)}`,540,1862,34,'#fff'); g.shadowBlur=0; }
+  text('Imágenes: Esri, Maxar, Earthstar Geographics · NASA Black Marble',540,1904,18,'rgba(255,255,255,.55)',400);
+
+  firma();
+  requestAnimationFrame(frame);
+}
+map.once('load', ()=>{ targetIdx=-1; });
+requestAnimationFrame(frame);
+
+// Villancicos de dominio público que se van turnando. Clic: silenciar o activar.
+// Cada nota es "nombre octava : pulsos"
+const CANCIONES = [
+  [.28,'E5:1 E5:1 E5:2 E5:1 E5:1 E5:2 E5:1 G5:1 C5:1.5 D5:.5 E5:4 F5:1 F5:1 F5:1.5 F5:.5 F5:1 E5:1 E5:1 E5:.5 E5:.5 E5:1 D5:1 D5:1 E5:1 D5:2 G5:2'],   // Jingle Bells
+  [.4,'D4:1 G4:1 G4:.5 A4:.5 G4:.5 F#4:.5 E4:1 E4:1 E4:1 A4:1 A4:.5 B4:.5 A4:.5 G4:.5 F#4:1 D4:1 D4:1 B4:1 B4:.5 C5:.5 B4:.5 A4:.5 G4:1 E4:1 D4:.5 D4:.5 E4:1 A4:1 F#4:1 G4:2'],   // We Wish You a Merry Christmas
+  [.45,'G4:1.5 A4:.5 G4:1 E4:3 G4:1.5 A4:.5 G4:1 E4:3 D5:2 D5:1 B4:3 C5:2 C5:1 G4:3 A4:2 A4:1 C5:1.5 B4:.5 A4:1 G4:1.5 A4:.5 G4:1 E4:3 A4:2 A4:1 C5:1.5 B4:.5 A4:1 G4:1.5 A4:.5 G4:1 E4:3 D5:2 D5:1 F5:1.5 D5:.5 B4:1 C5:3 E5:3 C5:1 G4:1 E4:1 G4:1.5 F4:.5 D4:1 C4:5'],   // Noche de paz
+  [.42,'C5:2 B4:1.5 A4:.5 G4:3 F4:1 E4:2 D4:2 C4:3 G4:1 A4:3 A4:1 B4:3 B4:1 C5:4'],   // Joy to the World
+  [.36,'G5:1.5 F5:.5 E5:1 D5:1 C5:1 D5:1 E5:1 C5:1 D5:.5 E5:.5 F5:.5 D5:.5 E5:1.5 D5:.5 C5:1 B4:1 C5:2'],   // Deck the Halls
+];
+const SEMI = {C:-9,'C#':-8,D:-7,E:-5,F:-4,'F#':-3,G:-2,A:0,B:2};
+let ac, timer, cancion = 0;
+function tocar(){
+  const [beat, notas] = CANCIONES[cancion++ % CANCIONES.length];
+  let at = ac.currentTime + .1;
+  for (const n of notas.split(' ')) {
+    const [, nota, oct, dur] = n.match(/^([A-G]#?)(\d):(.+)$/);
+    const f = 440 * 2 ** ((SEMI[nota] + (oct-4)*12) / 12), len = dur*beat;
+    for (const [tipo, mult, vol] of [['triangle',1,.15],['sine',2,.04],['sine',.5,.05]]) {
+      const o=ac.createOscillator(), v=ac.createGain(); o.type=tipo; o.frequency.value=f*mult;
+      v.gain.setValueAtTime(.001,at); v.gain.exponentialRampToValueAtTime(vol,at+.02);
+      v.gain.exponentialRampToValueAtTime(.001,at+len);
+      o.connect(v).connect(ac.destination); o.start(at); o.stop(at+len);
+    }
+    at += len;
+  }
+  timer = setTimeout(tocar, (at-ac.currentTime+1.2)*1000);
+}
+function musica(){
+  if (ac) { clearTimeout(timer); ac.close(); ac=null; return; }
+  ac = new AudioContext(); tocar();
+}
+cv.onclick = musica;
+if (navigator.userAgent.includes('Electron')) musica();   // en la app suena desde que abre
+</script>
+</body>
+</html>

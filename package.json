@@ -1,0 +1,15 @@
+{
+  "name": "santa-en-vivo",
+  "productName": "Santa en Vivo",
+  "version": "1.0.0",
+  "description": "Santa recorre el mundo y llega a cada país cuando dan las 12 del 25 de diciembre",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-packager . \"Santa en Vivo\" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=referencia.webp"
+  },
+  "devDependencies": {
+    "@electron/packager": "latest",
+    "electron": "^45.8.2"
+  }
+}
